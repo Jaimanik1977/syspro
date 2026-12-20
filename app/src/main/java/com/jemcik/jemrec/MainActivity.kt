@@ -8,8 +8,32 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
 import com.jemcik.jemrec.capture.DebugNotificationCleaner
 import com.jemcik.jemrec.recorder.BackgroundKill
 import com.jemcik.jemrec.recorder.RecorderLifecycle
@@ -18,23 +42,15 @@ import com.jemcik.jemrec.ui.MainScreen
 import com.jemcik.jemrec.ui.theme.JemRecTheme
 import com.jemcik.jemrec.ui.theme.Looks
 
-/**
- * Single activity. It owns the theme decision and nothing else - the whole of
- * the interesting parts are the transport and the daemon, and an activity that grows logic is an activity
- * that has started keeping state the transport should own.
- */
 class MainActivity : ComponentActivity() {
+
+    // CHANGE THIS TO YOUR PASSWORD / PIN
+    private val appPin = "57674"
+
+    private var isUnlocked by mutableStateOf(false)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // The launcher, over JemRec's task begun another way (a notification,
-        // the tile) with a picker on top, makes a new window rather than
-        // bringing the task forward: the task's first intent is not the
-        // launcher's (measured on the Android 12 and 17 AVDs, 2026-11-08).
-        // Gone at once, it leaves the task as it was - the picker on top - as
-        // the launcher does for a task it began. Only over JemRec's own
-        // window: started into another app's task, it opens there as ever.
-        // On a fresh start only: a window remade - the phone turned - is not
-        // a new one over the task.
         if (savedInstanceState == null && !isTaskRoot && intent?.action == Intent.ACTION_MAIN &&
             intent.hasCategory(Intent.CATEGORY_LAUNCHER) && overJemRec()
         ) {
@@ -45,35 +61,36 @@ class MainActivity : ComponentActivity() {
 
         cameIn()
 
-        // A notification's button - play this call, run the self-test. Only
-        // on a fresh start: a recreated activity carries the same intent, and
-        // rotating the phone must not play the call again.
         if (savedInstanceState == null) DeepLink.offer(this, intent)
 
         setContent {
-            // Watched, not read once: a theme picked in Settings repaints
-            // the app there and then.
             val look by Looks.changes(this).collectAsState()
             JemRecTheme(look) {
-                MainScreen()
+                if (isUnlocked) {
+                    MainScreen()
+                } else {
+                    PasswordLockScreen(
+                        correctPin = appPin,
+                        onUnlocked = { isUnlocked = true }
+                    )
+                }
             }
         }
     }
 
-    /** The app was already open when a notification's button was tapped -
-     *  or a plain notification, the tile, the media notification, the
-     *  launcher over a task begun another way: the window there is, come
-     *  forward. For an opening, what a new window did holds for it too -
-     *  until 0.30 those opened a second window, which did it; a button's
-     *  link to somewhere of its own never did. */
-    override fun onNewIntent(intent: android.content.Intent) {
+    override fun onStop() {
+        super.onStop()
+        // Automatically re-locks the screen whenever you exit or minimize the app
+        isUnlocked = false
+    }
+
+    override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         if (!DeepLink.leadsElsewhere(intent)) cameIn()
         DeepLink.offer(this, intent)
     }
 
-    /** This window's task is one JemRec's own screen began. */
     private fun overJemRec(): Boolean = runCatching {
         val home = ComponentName(this, MainActivity::class.java)
         getSystemService(ActivityManager::class.java).appTasks.any { task ->
@@ -81,40 +98,97 @@ class MainActivity : ComponentActivity() {
         }
     }.getOrDefault(false)
 
-    /** What each way in does, a new window or the one there is. */
     private fun cameIn() {
-        // Opening the app no longer starts a permanent service. It arms the
-        // keep-alive job, which revives the daemon if it is down and keeps it
-        // that way. Idempotent, and a no-op while switched off.
         if (RecorderLifecycle.goes(this, Trigger.APP_OPEN)) RecorderLifecycle.arm(this, Trigger.APP_OPEN)
-
-        // Hide Android's debugging notification only if the user said to, and
-        // rebind the listener if the ROM dropped it. See apply().
         DebugNotificationCleaner.apply(this)
 
-        // If this phone's power management stopped JemRec in the background
-        // since we last said so, tell the user and point them at the setting
-        // that prevents it. JemRecApp looks at every start of the process;
-        // this looks again on each open, for a check the start could not make
-        // (setup or the recorder switch finished since). No-op where there is
-        // no such restriction. See BackgroundKill. Off the main thread: it asks
-        // the package manager about each vendor screen and reads the exit and
-        // start records, binder calls all, and the first frame should not wait
-        // for them.
         val app = applicationContext
         Thread({ BackgroundKill.checkOwnRecords(app, "on open") }, "jemrec-killcheck").start()
     }
 
     companion object {
-        /**
-         * The intent that opens JemRec - the one way in that JemRec itself
-         * makes (OneWindowTest holds that no other is): the window there is
-         * comes forward, and what is on top of it in its task is finished,
-         * rather than a second window stacked on it.
-         */
         fun open(context: Context): Intent =
             Intent(context, MainActivity::class.java).addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP,
             )
+    }
+}
+
+@Composable
+private fun PasswordLockScreen(
+    correctPin: String,
+    onUnlocked: () -> Unit
+) {
+    var entered by remember { mutableStateOf("") }
+    var isError by remember { mutableStateOf(false) }
+
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(32.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = "Enter Password",
+                style = MaterialTheme.typography.headlineSmall
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+            OutlinedTextField(
+                value = entered,
+                onValueChange = {
+                    entered = it
+                    isError = false
+                    if (it == correctPin) {
+                        onUnlocked()
+                    }
+                },
+                label = { Text("Password") },
+                singleLine = true,
+                isError = isError,
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.NumberPassword,
+                    imeAction = ImeAction.Done
+                ),
+                keyboardActions = KeyboardActions(
+                    onDone = {
+                        if (entered == correctPin) {
+                            onUnlocked()
+                        } else {
+                            isError = true
+                            entered = ""
+                        }
+                    }
+                ),
+                modifier = Modifier.fillMaxWidth()
+            )
+            if (isError) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "Incorrect password",
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+            Spacer(modifier = Modifier.height(16.dp))
+            Button(
+                onClick = {
+                    if (entered == correctPin) {
+                        onUnlocked()
+                    } else {
+                        isError = true
+                        entered = ""
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Unlock")
+            }
+        }
     }
 }
