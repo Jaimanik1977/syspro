@@ -9,6 +9,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -48,6 +49,7 @@ class MainActivity : ComponentActivity() {
     private val appPin = "57674"
 
     private var isUnlocked by mutableStateOf(false)
+    private var skipNextLock = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -66,22 +68,33 @@ class MainActivity : ComponentActivity() {
         setContent {
             val look by Looks.changes(this).collectAsState()
             JemRecTheme(look) {
-                if (isUnlocked) {
+                Box(modifier = Modifier.fillMaxSize()) {
                     MainScreen()
-                } else {
-                    PasswordLockScreen(
-                        correctPin = appPin,
-                        onUnlocked = { isUnlocked = true }
-                    )
+                    if (!isUnlocked) {
+                        PasswordLockScreen(
+                            correctPin = appPin,
+                            onUnlocked = { isUnlocked = true }
+                        )
+                    }
                 }
             }
         }
     }
 
+    @Deprecated("Deprecated in Java")
+    override fun startActivityForResult(intent: Intent, requestCode: Int, options: Bundle?) {
+        skipNextLock = true
+        super.startActivityForResult(intent, requestCode, options)
+    }
+
     override fun onStop() {
         super.onStop()
-        // Automatically re-locks the screen whenever you exit or minimize the app
-        isUnlocked = false
+        if (skipNextLock) {
+            skipNextLock = false
+        } else {
+            // Automatically re-locks the screen whenever you exit or minimize the app
+            isUnlocked = false
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -113,6 +126,7 @@ class MainActivity : ComponentActivity() {
             )
     }
 }
+
 
 @Composable
 private fun PasswordLockScreen(
